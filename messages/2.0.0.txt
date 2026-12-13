@@ -1,0 +1,21 @@
+LSP-lua 2.0.0
+
+BREAKING CHANGE: the server moved within the package storage
+
+The Lua language server is now downloaded with lsp_utils into a directory
+per version, and the previous installation is removed. The default
+"command" setting now refers to the server through the new ${server_dir}
+variable:
+
+    "command": [
+        "${server_dir}/bin/lua-language-server",
+        "-E",
+        "${server_dir}/main.lua",
+        "--locale=${locale}"
+    ]
+
+If you have overridden "command" in your LSP-lua settings or in a
+project's settings, and it still refers to the old location,
+"${storage_path}/LSP-lua/...", the server won't start. Replace
+"${storage_path}/LSP-lua" with "${server_dir}", or remove your "command"
+setting to use the default.

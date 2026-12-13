@@ -1,92 +1,82 @@
 from __future__ import annotations
 
-from LSP.plugin import ClientConfig
 from LSP.plugin import LspPlugin
 from LSP.plugin import notification_handler
 from LSP.plugin import OnPreStartContext
 from LSP.plugin import Session
+from lsp_utils import download_and_extract_github_asset
+from lsp_utils import InstallDirectory
+from lsp_utils import PlatformAssets
+from lsp_utils import select_platform_asset
 from typing import Any
 import functools
-import os
+import re
 import shutil
 import sublime
-import tarfile
-import tempfile
-import urllib.request
 import weakref
-import zipfile
 
-URL = "https://github.com/LuaLS/lua-language-server/releases/download/{v}/lua-language-server-{v}-{platform_arch}"
+REPOSITORY = "LuaLS/lua-language-server"
+ASSETS: PlatformAssets = {
+    "linux-arm64": "linux-arm64.tar.gz",
+    "linux-x64": "linux-x64.tar.gz",
+    "osx-arm64": "darwin-arm64.tar.gz",
+    "osx-x64": "darwin-x64.tar.gz",
+    # There's no Windows ARM64 build. The x64 one runs emulated.
+    "windows-arm64": "win32-x64.zip",
+    "windows-x32": "win32-ia32.zip",
+    "windows-x64": "win32-x64.zip",
+}
+BINARY = "bin/lua-language-server"
+
 
 class Lua(LspPlugin):
     @classmethod
     def on_pre_start_async(cls, context: OnPreStartContext) -> None:
         configuration = context.configuration
         server_version = str(configuration.root_settings.get("server_version"))
-        if cls.needs_update_or_installation(server_version):
-            cls.install_or_update(server_version)
-        context.variables.update(cls.additional_variables(configuration))
-
-    @classmethod
-    def storage_path(cls) -> str:
-        return str(cls.plugin_storage_path)
-
-    @classmethod
-    def version_file(cls) -> str:
-        return os.path.join(cls.storage_path(), "VERSION")
-
-    @classmethod
-    def platform_arch(cls) -> str:
-        return {
-            "linux_x64": "linux-x64.tar.gz",
-            "osx_arm64": "darwin-arm64.tar.gz",
-            "osx_x64": "darwin-x64.tar.gz",
-            "windows_x32": "win32-ia32.zip",
-            "windows_x64": "win32-x64.zip",
-        }[sublime.platform() + "_" + sublime.arch()]
-
-    @classmethod
-    def needs_update_or_installation(cls, server_version: str) -> bool:
-        try:
-            with open(cls.version_file(), "r") as fp:
-                return server_version != fp.read().strip()
-        except OSError:
-            return True
-
-    @classmethod
-    def install_or_update(cls, server_version: str) -> None:
-        shutil.rmtree(cls.storage_path(), ignore_errors=True)
-        try:
-            with tempfile.TemporaryDirectory() as tempdir:
-                downloaded_file = os.path.join(tempdir, "lua-lang-download")
-                platform = cls.platform_arch()
-                urllib.request.urlretrieve(URL.format(v=server_version, platform_arch=cls.platform_arch()), downloaded_file)
-                if platform == "win32-ia32.zip" or platform == "win32-x64.zip":
-                    with zipfile.ZipFile(downloaded_file, "r") as z:
-                        z.extractall(tempdir)
-                else:
-                    with tarfile.open(downloaded_file) as z:
-                        z.extractall(tempdir)
-                os.makedirs(os.path.dirname(cls.storage_path()), exist_ok=True)
-                shutil.move(tempdir, cls.storage_path())
-            with open(cls.version_file(), "w") as fp:
-                fp.write(server_version)
-            shutil.rmtree(os.path.join(tempdir), ignore_errors=True)
-        except Exception:
-            shutil.rmtree(cls.storage_path(), ignore_errors=True)
-            raise
-
-    @classmethod
-    def additional_variables(cls, configuration: ClientConfig) -> dict[str, str]:
+        platform_arch = select_platform_asset(ASSETS)
+        asset = f"lua-language-server-{server_version}-{platform_arch}"
+        install_dir = InstallDirectory(cls.plugin_storage_path, "server", server_version, asset)
+        server_dir = install_dir.install(
+            lambda path: download_and_extract_github_asset(
+                REPOSITORY, server_version, asset, path, executables=[BINARY]
+            )
+        )
+        cls.remove_legacy_installation()
         locale = str(configuration.root_settings.get("locale"))
-        return {
-            "platform_arch": cls.platform_arch(),
+        context.variables.update({
+            "server_dir": str(server_dir),
+            "platform_arch": platform_arch,
             "locale": locale,
             "language": locale,
             "version": str(configuration.settings.get("Lua.runtime.version") or "Lua 5.4"),
             "encoding": str(configuration.settings.get("Lua.runtime.fileEncoding") or "utf8"),
-            "3rd": os.path.join(cls.storage_path(), "meta", "3rd")
-        }
+            "3rd": str(server_dir / "meta" / "3rd"),
+        })
+
+    @classmethod
+    def remove_legacy_installation(cls) -> None:
+        """Remove the server that previous releases extracted directly into the package storage."""
+        storage_path = cls.plugin_storage_path
+        version_file = storage_path / "VERSION"
+        if not version_file.is_file():
+            return
+        install_dir_pattern = re.compile(r"server-[0-9a-f]{8}")
+        removed_all = True
+        for path in storage_path.iterdir():
+            if path == version_file or install_dir_pattern.fullmatch(path.name):
+                continue
+            try:
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+            except OSError:
+                removed_all = False
+        # The VERSION file goes last, so that files still locked by a running server (on Windows) are retried on the
+        # next start.
+        if removed_all:
+            version_file.unlink()
 
     def __init__(self, weaksession: weakref.ref[Session]) -> None:
         super().__init__(weaksession)

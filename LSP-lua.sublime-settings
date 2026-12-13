@@ -4,9 +4,9 @@
 
     // The startup command for this language server
     "command": [
-        "${storage_path}/LSP-lua/bin/lua-language-server",
+        "${server_dir}/bin/lua-language-server",
         "-E",
-        "${storage_path}/LSP-lua/main.lua",
+        "${server_dir}/main.lua",
         "--locale=${locale}"
     ],
 
